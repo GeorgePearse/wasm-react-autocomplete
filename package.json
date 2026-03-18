@@ -1,0 +1,62 @@
+{
+  "name": "wasm-react-autocomplete",
+  "version": "0.1.0",
+  "description": "A headless Rust/WASM autocomplete engine with React-friendly bindings for controlled text inputs.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    }
+  },
+  "files": [
+    "dist",
+    "pkg",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "build:wasm": "wasm-pack build rust --target bundler --out-dir ../pkg --release",
+    "build:ts": "tsc -p tsconfig.json",
+    "build": "npm run build:wasm && npm run build:ts",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:rust": "cargo test --manifest-path rust/Cargo.toml",
+    "test:ts": "tsx --test tests/*.test.ts",
+    "test": "npm run test:rust && npm run test:ts",
+    "clean": "rm -rf dist pkg rust/target",
+    "prepack": "npm run build"
+  },
+  "keywords": [
+    "autocomplete",
+    "wasm",
+    "react",
+    "text-prediction",
+    "textarea",
+    "input"
+  ],
+  "author": "George Pearse",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/GeorgePearse/wasm-react-autocomplete.git"
+  },
+  "bugs": {
+    "url": "https://github.com/GeorgePearse/wasm-react-autocomplete/issues"
+  },
+  "homepage": "https://github.com/GeorgePearse/wasm-react-autocomplete#readme",
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.2",
+    "tsx": "^4.20.6",
+    "typescript": "^5.8.2"
+  }
+}
