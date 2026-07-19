@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>wasm-react-autocomplete demo</title>
+    <link rel="stylesheet" href="./demo.css" />
+  </head>
+  <body data-ready="false">
+    <main class="shell">
+      <section class="panel panel-primary">
+        <p class="eyebrow">Rust/WASM autocomplete</p>
+        <h1>Client-side ranked suggestions with keyboard acceptance</h1>
+        <p class="lede">
+          Type into the composer. Suggestions come from the local WASM predictor and can be
+          accepted with <kbd>Tab</kbd> or <kbd>Enter</kbd>.
+        </p>
+
+        <label class="field" for="composer">
+          <span>Composer</span>
+          <textarea
+            id="composer"
+            data-testid="composer"
+            rows="7"
+            spellcheck="false"
+            disabled
+            placeholder="Initializing the autocomplete engine..."
+          ></textarea>
+        </label>
+
+        <div class="chips">
+          <span class="chip">Arrow keys navigate</span>
+          <span class="chip">Tab accepts the top suggestion</span>
+          <span class="chip">All prediction stays local</span>
+        </div>
+      </section>
+
+      <aside class="panel panel-secondary">
+        <div class="panel-header">
+          <div>
+            <p class="eyebrow">Suggestions</p>
+            <h2>Current ranking</h2>
+          </div>
+          <p id="status" class="status" data-testid="status">Loading model…</p>
+        </div>
+
+        <ol id="suggestions" class="suggestions" data-testid="suggestions"></ol>
+        <p id="empty-state" class="empty-state">
+          Start typing to see the active token and its ranked completions.
+        </p>
+      </aside>
+    </main>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

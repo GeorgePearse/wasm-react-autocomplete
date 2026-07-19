@@ -1,4 +1,5 @@
 node_modules
 dist
+pkg
 rust/target
 .DS_Store

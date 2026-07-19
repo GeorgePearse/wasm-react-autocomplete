@@ -13,23 +13,40 @@
     "./react": {
       "types": "./dist/react.d.ts",
       "import": "./dist/react.js"
+    },
+    "./llm": {
+      "types": "./dist/llm.d.ts",
+      "import": "./dist/llm.js"
+    },
+    "./onnx": {
+      "types": "./dist/onnx.d.ts",
+      "import": "./dist/onnx.js"
+    },
+    "./http": {
+      "types": "./dist/http.d.ts",
+      "import": "./dist/http.js"
     }
   },
   "files": [
     "dist",
     "pkg",
+    "docs/model-architecture.md",
+    "docs/off-the-shelf-recurrent-models.md",
+    "docs/fully-local-autocomplete.md",
     "README.md",
     "LICENSE"
   ],
   "sideEffects": false,
   "scripts": {
-    "build:wasm": "wasm-pack build rust --target bundler --out-dir ../pkg --release",
+    "build:wasm": "wasm-pack build rust --target bundler --out-dir ../pkg --release && node scripts/prepare-wasm-package.mjs",
     "build:ts": "tsc -p tsconfig.json",
     "build": "npm run build:wasm && npm run build:ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:rust": "cargo test --manifest-path rust/Cargo.toml",
     "test:ts": "tsx --test tests/*.test.ts",
     "test": "npm run test:rust && npm run test:ts",
+    "dev": "vite --open /demo/",
+    "record:demo": "node scripts/record-demo.mjs",
     "clean": "rm -rf dist pkg rust/target",
     "prepack": "npm run build"
   },
@@ -52,11 +69,26 @@
   },
   "homepage": "https://github.com/GeorgePearse/wasm-react-autocomplete#readme",
   "peerDependencies": {
+    "@mlc-ai/web-llm": "^0.2.82",
+    "onnxruntime-web": "^1.27.0",
     "react": "^18.0.0 || ^19.0.0"
   },
+  "peerDependenciesMeta": {
+    "@mlc-ai/web-llm": {
+      "optional": true
+    },
+    "onnxruntime-web": {
+      "optional": true
+    }
+  },
   "devDependencies": {
+    "@mlc-ai/web-llm": "^0.2.82",
     "@types/react": "^19.1.2",
-    "tsx": "^4.20.6",
-    "typescript": "^5.8.2"
+    "esbuild": "^0.28.1",
+    "onnxruntime-web": "^1.27.0",
+    "playwright": "^1.58.2",
+    "tsx": "^4.23.1",
+    "typescript": "^5.8.2",
+    "vite": "^8.0.0"
   }
 }
