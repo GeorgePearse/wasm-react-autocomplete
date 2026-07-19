@@ -1,0 +1,3 @@
+# Package contents are controlled by package.json's `files` allowlist.
+# The build also removes wasm-pack's nested pkg/.gitignore so npm includes the
+# generated WASM runtime in the published tarball.

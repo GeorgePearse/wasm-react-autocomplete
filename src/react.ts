@@ -9,8 +9,9 @@ import type {
 import type {
   AutocompleteInputElement,
   AutocompleteSuggestion,
+  TabCompletionProvider,
 } from "./index.js";
-import { AutocompleteEngine } from "./index.js";
+import { applyInsertion, AutocompleteEngine } from "./index.js";
 
 export interface UseAutocompleteOptions {
   engine: AutocompleteEngine | null;
@@ -19,6 +20,7 @@ export interface UseAutocompleteOptions {
   maxSuggestions?: number;
   minPrefixLength?: number;
   learnOnAccept?: boolean;
+  tabCompletion?: TabCompletionProvider | null;
 }
 
 export interface UseAutocompleteResult {
@@ -39,6 +41,9 @@ export interface UseAutocompleteResult {
   setActiveIndex: (index: number) => void;
   acceptSuggestion: (suggestionOrIndex: AutocompleteSuggestion | string | number) => void;
   clearSuggestions: () => void;
+  requestTabCompletion: () => Promise<boolean>;
+  isTabCompleting: boolean;
+  tabCompletionError: Error | null;
   isOpen: boolean;
 }
 
@@ -49,12 +54,21 @@ export function useAutocomplete({
   maxSuggestions = 5,
   minPrefixLength = 1,
   learnOnAccept = false,
+  tabCompletion = null,
 }: UseAutocompleteOptions): UseAutocompleteResult {
   const inputRef = useRef<AutocompleteInputElement | null>(null);
+  const inputVersionRef = useRef(0);
+  const latestValueRef = useRef(value);
+  const isMountedRef = useRef(true);
+  const isTabCompletingRef = useRef(false);
   const [caret, setCaret] = useState(value.length);
   const [activeIndex, setActiveIndex] = useState(0);
   const [pendingCaret, setPendingCaret] = useState<number | null>(null);
   const [isOpen, setIsOpen] = useState(true);
+  const [isTabCompleting, setIsTabCompleting] = useState(false);
+  const [tabCompletionError, setTabCompletionError] = useState<Error | null>(null);
+
+  latestValueRef.current = value;
 
   const result = engine
     ? engine.suggestFromText(value, {
@@ -84,7 +98,37 @@ export function useAutocomplete({
     setPendingCaret(null);
   }, [pendingCaret, value]);
 
+  useEffect(() => {
+    inputVersionRef.current += 1;
+
+    if (isTabCompletingRef.current && tabCompletion?.cancel) {
+      void tabCompletion.cancel();
+    }
+  }, [value, tabCompletion]);
+
+  useEffect(() => {
+    return () => {
+      inputVersionRef.current += 1;
+
+      if (isTabCompletingRef.current && tabCompletion?.cancel) {
+        void tabCompletion.cancel();
+      }
+    };
+  }, [tabCompletion]);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
   function syncCaret(target: AutocompleteInputElement): void {
+    inputVersionRef.current += 1;
+    if (tabCompletion?.cancel) {
+      void tabCompletion.cancel();
+    }
     setCaret(target.selectionStart ?? target.value.length);
     setIsOpen(true);
   }
@@ -96,7 +140,7 @@ export function useAutocomplete({
   function acceptSuggestion(
     suggestionOrIndex: AutocompleteSuggestion | string | number,
   ): void {
-    if (!engine || suggestions.length === 0) {
+    if (!engine) {
       return;
     }
 
@@ -122,6 +166,64 @@ export function useAutocomplete({
     }
   }
 
+  async function requestTabCompletion(): Promise<boolean> {
+    if (suggestions.length > 0 && engine) {
+      acceptSuggestion(activeIndex);
+      return true;
+    }
+
+    if (isTabCompletingRef.current || !tabCompletion) {
+      return false;
+    }
+
+    const requestVersion = inputVersionRef.current;
+    const requestValue = value;
+    isTabCompletingRef.current = true;
+    setIsOpen(false);
+    setIsTabCompleting(true);
+    setTabCompletionError(null);
+
+    try {
+      const result = await tabCompletion.complete({
+        value,
+        caret,
+      });
+
+      if (
+        !result?.insertText ||
+        requestVersion !== inputVersionRef.current ||
+        requestValue !== latestValueRef.current ||
+        !isMountedRef.current
+      ) {
+        return false;
+      }
+
+      const completion = applyInsertion(value, result.insertText, caret);
+      onValueChange(completion.value);
+      setCaret(completion.caret);
+      setPendingCaret(completion.caret);
+      inputVersionRef.current += 1;
+
+      if (learnOnAccept && engine) {
+        engine.train(completion.value);
+      }
+
+      return true;
+    } catch (error) {
+      if (requestVersion === inputVersionRef.current && isMountedRef.current) {
+        setTabCompletionError(
+          error instanceof Error ? error : new Error("Tab completion request failed."),
+        );
+      }
+      return false;
+    } finally {
+      isTabCompletingRef.current = false;
+      if (isMountedRef.current) {
+        setIsTabCompleting(false);
+      }
+    }
+  }
+
   function onChange(event: ChangeEvent<AutocompleteInputElement>): void {
     syncCaret(event.currentTarget);
     onValueChange(event.currentTarget.value);
@@ -132,35 +234,55 @@ export function useAutocomplete({
   }
 
   function onKeyUp(event: KeyboardEvent<AutocompleteInputElement>): void {
+    if (
+      event.key === "Tab" ||
+      event.key === "Enter" ||
+      event.key === "ArrowDown" ||
+      event.key === "ArrowUp" ||
+      event.key === "Escape"
+    ) {
+      return;
+    }
+
     syncCaret(event.currentTarget);
   }
 
   function onKeyDown(event: KeyboardEvent<AutocompleteInputElement>): void {
-    if (!engine || suggestions.length === 0) {
-      return;
-    }
-
-    if (event.key === "ArrowDown") {
+    if (event.key === "ArrowDown" && suggestions.length > 0) {
       event.preventDefault();
       setIsOpen(true);
       setActiveIndex((current) => (current + 1) % suggestions.length);
       return;
     }
 
-    if (event.key === "ArrowUp") {
+    if (event.key === "ArrowUp" && suggestions.length > 0) {
       event.preventDefault();
       setIsOpen(true);
       setActiveIndex((current) => (current - 1 + suggestions.length) % suggestions.length);
       return;
     }
 
-    if (event.key === "Tab" || event.key === "Enter") {
+    if (event.key === "Tab") {
+      if (suggestions.length === 0 && !tabCompletion) {
+        return;
+      }
+
+      event.preventDefault();
+      void requestTabCompletion();
+      return;
+    }
+
+    if (event.key === "Enter" && suggestions.length > 0) {
       event.preventDefault();
       acceptSuggestion(activeIndex);
       return;
     }
 
     if (event.key === "Escape") {
+      inputVersionRef.current += 1;
+      if (tabCompletion?.cancel) {
+        void tabCompletion.cancel();
+      }
       clearSuggestions();
     }
   }
@@ -183,6 +305,9 @@ export function useAutocomplete({
     setActiveIndex,
     acceptSuggestion,
     clearSuggestions,
+    requestTabCompletion,
+    isTabCompleting,
+    tabCompletionError,
     isOpen: suggestions.length > 0,
   };
 }

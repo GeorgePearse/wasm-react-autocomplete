@@ -38,6 +38,12 @@ export interface AppliedCompletion {
   replacedText: string;
 }
 
+export interface AppliedInsertion {
+  value: string;
+  caret: number;
+  insertedText: string;
+}
+
 export function applyCompletion(
   value: string,
   suggestion: string,
@@ -53,5 +59,19 @@ export function applyCompletion(
     value: `${before}${suggestion}${spacing}${after}`,
     caret: before.length + suggestion.length + spacing.length,
     replacedText: value.slice(token.start, token.end),
+  };
+}
+
+export function applyInsertion(
+  value: string,
+  insertText: string,
+  caret = value.length,
+): AppliedInsertion {
+  const boundedCaret = Math.max(0, Math.min(caret, value.length));
+
+  return {
+    value: `${value.slice(0, boundedCaret)}${insertText}${value.slice(boundedCaret)}`,
+    caret: boundedCaret + insertText.length,
+    insertedText: insertText,
   };
 }

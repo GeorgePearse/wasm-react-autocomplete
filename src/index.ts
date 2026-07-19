@@ -1,7 +1,7 @@
 import { Predictor } from "../pkg/wasm_react_autocomplete.js";
-import { applyCompletion, extractActiveToken } from "./tokenizer.js";
+import { applyCompletion, applyInsertion, extractActiveToken } from "./tokenizer.js";
 
-export type { ActiveToken, AppliedCompletion } from "./tokenizer.js";
+export type { ActiveToken, AppliedCompletion, AppliedInsertion } from "./tokenizer.js";
 
 export interface AutocompleteSuggestion {
   value: string;
@@ -23,6 +23,23 @@ export interface SuggestionResult {
     end: number;
   };
   suggestions: AutocompleteSuggestion[];
+}
+
+export interface TabCompletionRequest {
+  value: string;
+  caret?: number;
+}
+
+export interface TabCompletionResult {
+  insertText: string;
+  modelId?: string;
+}
+
+export interface TabCompletionProvider {
+  complete(request: TabCompletionRequest): Promise<TabCompletionResult | null>;
+  preload?(): Promise<void>;
+  cancel?(): Promise<void> | void;
+  dispose?(): Promise<void> | void;
 }
 
 export interface AutocompleteEngineOptions {
@@ -131,3 +148,4 @@ export async function createAutocompleteEngine(
 }
 
 export { applyCompletion, extractActiveToken };
+export { applyInsertion };
