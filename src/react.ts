@@ -9,6 +9,7 @@ import type {
 import type {
   AutocompleteInputElement,
   AutocompleteSuggestion,
+  SuggestionChainTier,
   TabCompletionProvider,
 } from "./index.js";
 import { applyInsertion, AutocompleteEngine } from "./index.js";
@@ -33,6 +34,8 @@ export interface UseAutocompleteOptions {
   minPrefixLength?: number;
   learnOnAccept?: boolean;
   tabCompletion?: TabCompletionProvider | null;
+  /** Number of ghost-text tiers predicted ahead of the caret. Default 2. */
+  chainDepth?: number;
 }
 
 export interface UseAutocompleteResult {
@@ -49,6 +52,15 @@ export interface UseAutocompleteResult {
     onBlur: () => void;
   };
   suggestions: AutocompleteSuggestion[];
+  /**
+   * Multi-tier ghost prediction ahead of the caret. Tab accepts tier 1 and
+   * the chain recomputes; Shift+Tab accepts the whole chain at once.
+   */
+  chain: SuggestionChainTier[];
+  /** Concatenated insert text of the chain — render as ghost text. */
+  ghostText: string;
+  /** Accepts the entire ghost chain at once (the Shift+Tab behavior). */
+  acceptChain: () => boolean;
   activeIndex: number;
   setActiveIndex: (index: number) => void;
   acceptSuggestion: (suggestionOrIndex: AutocompleteSuggestion | string | number) => void;
@@ -67,6 +79,7 @@ export function useAutocomplete({
   minPrefixLength = 1,
   learnOnAccept = false,
   tabCompletion = null,
+  chainDepth = 2,
 }: UseAutocompleteOptions): UseAutocompleteResult {
   const inputRef = useRef<AutocompleteInputElement | null>(null);
   const inputVersionRef = useRef(0);
@@ -93,6 +106,16 @@ export function useAutocomplete({
       };
 
   const suggestions = isOpen ? result.suggestions : [];
+  const chainResult =
+    engine && isOpen
+      ? engine.suggestChain(value, {
+          caret,
+          depth: chainDepth,
+          minPrefixLength,
+        })
+      : null;
+  const chain = chainResult?.tiers ?? [];
+  const ghostText = chainResult?.ghostText ?? "";
 
   useEffect(() => {
     if (activeIndex >= suggestions.length) {
@@ -172,7 +195,8 @@ export function useAutocomplete({
     onValueChange(completion.value);
     setCaret(completion.caret);
     setPendingCaret(completion.caret);
-    setIsOpen(false);
+    // Tab keeps the chain open so repeated presses keep accepting tiers.
+    setIsOpen(trigger === "tab");
     recordAcceptance({
       trigger,
       source: "source" in resolvedSuggestion ? resolvedSuggestion.source : undefined,
@@ -190,9 +214,52 @@ export function useAutocomplete({
     acceptSuggestionWithTrigger(suggestionOrIndex, "api");
   }
 
+  function acceptChain(): boolean {
+    if (!engine || chain.length === 0) {
+      return false;
+    }
+
+    const completion = applyInsertion(value, ghostText, caret);
+    onValueChange(completion.value);
+    setCaret(completion.caret);
+    setPendingCaret(completion.caret);
+    inputVersionRef.current += 1;
+    recordAcceptance({
+      trigger: "shift-tab",
+      source: chain[0].source,
+      insertLength: ghostText.length,
+    });
+
+    if (learnOnAccept) {
+      engine.train(completion.value);
+    }
+
+    return true;
+  }
+
   async function requestTabCompletion(): Promise<boolean> {
     if (suggestions.length > 0 && engine) {
       acceptSuggestionWithTrigger(activeIndex, "tab");
+      return true;
+    }
+
+    if (chain.length > 0 && engine) {
+      const tier = chain[0]!;
+      const completion = applyInsertion(value, tier.insertText, caret);
+      onValueChange(completion.value);
+      setCaret(completion.caret);
+      setPendingCaret(completion.caret);
+      inputVersionRef.current += 1;
+      recordAcceptance({
+        trigger: "tab",
+        source: tier.source,
+        insertLength: tier.insertText.length,
+      });
+
+      if (learnOnAccept) {
+        engine.train(completion.value);
+      }
+
       return true;
     }
 
@@ -311,8 +378,18 @@ export function useAutocomplete({
       return;
     }
 
+    if (event.key === "Tab" && event.shiftKey) {
+      if (chain.length === 0) {
+        return;
+      }
+
+      event.preventDefault();
+      acceptChain();
+      return;
+    }
+
     if (event.key === "Tab") {
-      if (suggestions.length === 0 && !tabCompletion) {
+      if (suggestions.length === 0 && chain.length === 0 && !tabCompletion) {
         return;
       }
 
@@ -350,6 +427,9 @@ export function useAutocomplete({
       onBlur: clearSuggestions,
     },
     suggestions,
+    chain,
+    ghostText,
+    acceptChain,
     activeIndex,
     setActiveIndex,
     acceptSuggestion,

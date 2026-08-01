@@ -37,7 +37,7 @@ export const ATTR_VALUE_TEXT = "autocomplete.value_text";
 export const ATTR_INSERT_TEXT = "autocomplete.insert_text";
 
 export type TabCompletionOutcome = "completed" | "empty" | "cancelled" | "error";
-export type AcceptanceTrigger = "tab" | "enter" | "pointer" | "api";
+export type AcceptanceTrigger = "tab" | "shift-tab" | "enter" | "pointer" | "api";
 export type TelemetryProvider = "http" | "onnx" | "webllm" | "wasm";
 
 export interface AutocompleteTelemetryConfiguration {

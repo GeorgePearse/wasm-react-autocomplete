@@ -7,6 +7,7 @@ The default path stays lightweight and deterministic: Rust/WASM ranks local toke
 ## What it does
 
 - Scores suggestions in WASM for predictable, low-overhead client-side ranking.
+- Predicts a two-tier ghost chain ahead of the caret: `Tab` accepts the next word, `Shift+Tab` accepts the whole chain.
 - Works with controlled React inputs instead of imposing a UI component.
 - Learns from seed text so the same engine can be tuned for product copy, support text, or editor workflows.
 - Supports both `input` and `textarea` style components through the same hook API.
@@ -142,7 +143,7 @@ The endpoint receives `{ "value": "...", "caret": 3 }` and returns `{ "insertTex
 
 ## Demo Video
 
-![Autocomplete demo: typing in the composer surfaces ranked WASM suggestions that are accepted with Tab and Enter](docs/media/autocomplete-demo.gif)
+![Autocomplete demo: the ghost chain shows two grey words ahead of the caret; Tab accepts the next word and Shift+Tab accepts the whole chain](docs/media/autocomplete-demo.gif)
 
 A Playwright-recorded demo of the core Rust/WASM autocomplete flow. The GIF above is generated from [`docs/media/autocomplete-demo.webm`](docs/media/autocomplete-demo.webm), which has the full-resolution recording.
 
@@ -245,6 +246,7 @@ Options:
 - `clear()` resets the learned state back to the built-in corpus.
 - `suggest(prefix, context?, limit?)` returns ranked word suggestions.
 - `suggestFromText(value, options?)` extracts the active token from a full text field and returns suggestions for it.
+- `suggestChain(value, options?)` builds the multi-tier ghost chain: tier 1 completes the active token (or predicts the next word after a finished one) and later tiers follow the bigram model. Each tier carries the exact `insertText` accepting it appends.
 - `acceptSuggestion(value, suggestion, caret?)` applies a completion back into the original text.
 
 ### `useAutocomplete(options)`
@@ -254,12 +256,14 @@ Returns:
 - `inputRef` for the controlled `input` or `textarea`.
 - `inputProps` with `onChange`, `onKeyDown`, `onKeyUp`, `onClick`, `onBlur`, `aria-*`, and `autoComplete="off"`.
 - `suggestions`, `activeIndex`, `setActiveIndex`, `acceptSuggestion`, `clearSuggestions`, and `isOpen`.
+- `chain`, `ghostText`, and `acceptChain` for the tiered ghost prediction (`chainDepth` option, default 2).
 - `requestTabCompletion`, `isTabCompleting`, and `tabCompletionError` for optional async completions.
 
 Supported keyboard behavior:
 
 - `Enter`: accept the highlighted local suggestion.
-- `Tab`: accept the highlighted local suggestion, or trigger `tabCompletion` when configured and no local suggestion is available.
+- `Tab`: accept the highlighted local suggestion or the next chain word; falls back to `tabCompletion` when configured and the chain is empty.
+- `Shift+Tab`: accept the entire ghost chain at once.
 - `ArrowDown` / `ArrowUp`: move through suggestions.
 - `Escape`: close the suggestion list.
 
@@ -330,7 +334,7 @@ Provider spans carry `autocomplete.provider` (`wasm`, `http`, `webllm`, or `onnx
 | `autocomplete.suggest.requests` | counter | `{request}` | Local WASM suggestion lookups. |
 | `autocomplete.suggest.duration` | histogram | `ms` | Latency of local lookups. |
 | `autocomplete.suggest.results` | histogram | `{suggestion}` | Suggestions returned per lookup. |
-| `autocomplete.acceptances` | counter | `{acceptance}` | Accepted suggestions, tagged with `autocomplete.trigger` (`tab`, `enter`, `pointer`, `api`). |
+| `autocomplete.acceptances` | counter | `{acceptance}` | Accepted suggestions, tagged with `autocomplete.trigger` (`tab`, `shift-tab`, `enter`, `pointer`, `api`). |
 | `autocomplete.train.characters` | counter | `{character}` | Characters fed into the predictor. |
 | `autocomplete.tab_completion.requests` | counter | `{request}` | Tab completions by provider and outcome. |
 | `autocomplete.tab_completion.duration` | histogram | `ms` | Tab completion latency by provider and outcome. |

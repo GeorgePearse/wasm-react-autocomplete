@@ -78,21 +78,18 @@ async function recordDemo() {
 
     const composer = page.getByTestId("composer");
     await composer.click();
-    await composer.type("thanks for the quick tur", { delay: 110 });
-    await pause(page, 1200);
-    await composer.press("Tab");
-    await pause(page, 1000);
+    await composer.type("thanks for the q", { delay: 110 });
+    await pause(page, 1300);
 
-    await composer.press(process.platform === "darwin" ? "Meta+A" : "Control+A");
-    await pause(page, 300);
-    await composer.type("follow up wi", { delay: 110 });
-    await pause(page, 1100);
-    await composer.press("ArrowDown");
-    await pause(page, 350);
-    await composer.press("ArrowUp");
-    await pause(page, 350);
-    await composer.press("Enter");
-    await pause(page, 1400);
+    // Tab accepts the darker ghost word; the chain recomputes each time.
+    for (const delay of [750, 750, 750]) {
+      await composer.press("Tab");
+      await pause(page, delay);
+    }
+
+    // Shift+Tab accepts the whole remaining chain in one go.
+    await composer.press("Shift+Tab");
+    await pause(page, 1700);
 
     await context.close();
 

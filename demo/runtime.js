@@ -1,6 +1,7 @@
 import initWasm from "../pkg/wasm_react_autocomplete_bg.wasm?init";
 import * as wasmBindings from "../pkg/wasm_react_autocomplete_bg.js";
-import { applyCompletion, extractActiveToken } from "../src/tokenizer.ts";
+import { buildSuggestionChain } from "../src/chain.ts";
+import { applyCompletion, applyInsertion, extractActiveToken } from "../src/tokenizer.ts";
 
 const { Predictor, __wbg_set_wasm } = wasmBindings;
 
@@ -93,8 +94,20 @@ class AutocompleteEngine {
     };
   }
 
+  suggestChain(value, options = {}) {
+    return buildSuggestionChain(
+      (prefix, context, limit) => this.suggest(prefix, context, limit),
+      value,
+      options,
+    );
+  }
+
   acceptSuggestion(value, suggestion, caret = value.length) {
     return applyCompletion(value, suggestion, caret);
+  }
+
+  insertChainText(value, insertText, caret = value.length) {
+    return applyInsertion(value, insertText, caret);
   }
 }
 

@@ -1,6 +1,7 @@
 import { createAutocompleteEngine } from "./runtime.js";
 
 const composer = document.querySelector("#composer");
+const ghost = document.querySelector("#ghost");
 const suggestionsList = document.querySelector("#suggestions");
 const emptyState = document.querySelector("#empty-state");
 const status = document.querySelector("#status");
@@ -15,6 +16,7 @@ const seedText = [
 
 let engine = null;
 let suggestions = [];
+let chain = [];
 let activeIndex = 0;
 let isOpen = true;
 
@@ -29,7 +31,9 @@ function renderSuggestions() {
     emptyState.hidden = false;
     status.textContent = composer.disabled
       ? "Loading model…"
-      : "No completions for the current token.";
+      : chain.length > 0
+        ? `Chain ready: ${chain.map((tier) => tier.value).join(" → ")}`
+        : "No completions for the current token.";
     return;
   }
 
@@ -72,27 +76,50 @@ function renderSuggestions() {
   });
 }
 
+function renderGhost() {
+  ghost.textContent = "";
+
+  if (!isOpen || chain.length === 0 || getCaret() !== composer.value.length) {
+    return;
+  }
+
+  const typed = document.createElement("span");
+  typed.textContent = composer.value;
+  ghost.append(typed);
+
+  for (const tier of chain) {
+    const span = document.createElement("span");
+    span.className = `ghost-tier-${Math.min(tier.tier, 2)}`;
+    span.dataset.testid = `ghost-tier-${tier.tier}`;
+    span.textContent = tier.insertText;
+    ghost.append(span);
+  }
+}
+
 function syncSuggestions() {
   if (!engine) {
     return;
   }
 
+  const caret = getCaret();
   const result = engine.suggestFromText(composer.value, {
-    caret: getCaret(),
+    caret,
     limit: 5,
     minPrefixLength: 1,
   });
 
   suggestions = isOpen ? result.suggestions : [];
+  chain = isOpen ? engine.suggestChain(composer.value, { caret, depth: 2 }).tiers : [];
 
   if (activeIndex >= suggestions.length) {
     activeIndex = 0;
   }
 
   renderSuggestions();
+  renderGhost();
 }
 
-function acceptSuggestion(index = activeIndex) {
+function acceptSuggestion(index = activeIndex, keepOpen = false) {
   const suggestion = suggestions[index];
 
   if (!suggestion || !engine) {
@@ -104,9 +131,30 @@ function acceptSuggestion(index = activeIndex) {
   composer.focus();
   composer.setSelectionRange(completion.caret, completion.caret);
   activeIndex = 0;
-  isOpen = false;
+  isOpen = keepOpen;
+
+  if (keepOpen) {
+    syncSuggestions();
+    return;
+  }
+
   suggestions = [];
+  chain = [];
   renderSuggestions();
+  renderGhost();
+}
+
+function acceptChainText(insertText) {
+  if (!insertText || !engine) {
+    return;
+  }
+
+  const completion = engine.insertChainText(composer.value, insertText, getCaret());
+  composer.value = completion.value;
+  composer.focus();
+  composer.setSelectionRange(completion.caret, completion.caret);
+  isOpen = true;
+  syncSuggestions();
 }
 
 function openSuggestions() {
@@ -137,16 +185,34 @@ function handleKeyDown(event) {
     return;
   }
 
-  if (event.key === "Tab" && suggestions.length > 0) {
-    event.preventDefault();
-    acceptSuggestion(activeIndex);
+  if (event.key === "Tab" && event.shiftKey) {
+    if (chain.length > 0) {
+      event.preventDefault();
+      acceptChainText(chain.map((tier) => tier.insertText).join(""));
+    }
     return;
+  }
+
+  if (event.key === "Tab") {
+    if (suggestions.length > 0) {
+      event.preventDefault();
+      acceptSuggestion(activeIndex, true);
+      return;
+    }
+
+    if (chain.length > 0) {
+      event.preventDefault();
+      acceptChainText(chain[0].insertText);
+      return;
+    }
   }
 
   if (event.key === "Escape") {
     isOpen = false;
     suggestions = [];
+    chain = [];
     renderSuggestions();
+    renderGhost();
   }
 }
 

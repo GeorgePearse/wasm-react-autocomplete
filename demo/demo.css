@@ -100,6 +100,14 @@ h2 {
   text-transform: uppercase;
 }
 
+.composer-stack {
+  display: grid;
+}
+
+.composer-stack > * {
+  grid-area: 1 / 1;
+}
+
 textarea {
   width: 100%;
   min-height: 270px;
@@ -115,6 +123,28 @@ textarea {
     border-color 140ms ease,
     box-shadow 140ms ease,
     transform 140ms ease;
+}
+
+/* Overlays the textarea with identical text metrics; the typed portion is
+   rendered transparent so only the ghost chain tiers are visible. */
+.composer-ghost {
+  padding: 22px 24px;
+  border: 1px solid transparent;
+  border-radius: 22px;
+  color: transparent;
+  font: 500 1.12rem/1.65 "SFMono-Regular", "Consolas", "Liberation Mono", monospace;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ghost-tier-1 {
+  color: rgba(24, 35, 28, 0.5);
+}
+
+.ghost-tier-2 {
+  color: rgba(24, 35, 28, 0.26);
 }
 
 textarea:focus {

@@ -1,4 +1,6 @@
 import { Predictor } from "../pkg/wasm_react_autocomplete.js";
+import type { SuggestionChainOptions, SuggestionChainResult } from "./chain.js";
+import { buildSuggestionChain } from "./chain.js";
 import {
   ATTR_CARET,
   ATTR_CONTEXT_LENGTH,
@@ -17,6 +19,12 @@ import {
 import { applyCompletion, applyInsertion, extractActiveToken } from "./tokenizer.js";
 
 export type { ActiveToken, AppliedCompletion, AppliedInsertion } from "./tokenizer.js";
+export type {
+  SuggestionChainOptions,
+  SuggestionChainResult,
+  SuggestionChainTier,
+} from "./chain.js";
+export { buildSuggestionChain } from "./chain.js";
 
 export interface AutocompleteSuggestion {
   value: string;
@@ -190,6 +198,32 @@ export class AutocompleteEngine {
         },
         suggestions: this.suggest(token.prefix, token.context, options.limit ?? 5),
       }),
+    );
+  }
+
+  /**
+   * Builds a multi-tier ghost-text chain: tier 1 completes the active token
+   * (or predicts the next word after a finished one) and later tiers follow
+   * the bigram model, so repeated `Tab` presses accept them one at a time.
+   */
+  suggestChain(value: string, options: SuggestionChainOptions = {}): SuggestionChainResult {
+    return withSpanSync(
+      "autocomplete.engine.suggest_chain",
+      {
+        attributes: {
+          [ATTR_VALUE_LENGTH]: value.length,
+          [ATTR_CARET]: options.caret ?? value.length,
+        },
+      },
+      (span) => {
+        const result = buildSuggestionChain(
+          (prefix, context, limit) => this.suggest(prefix, context, limit),
+          value,
+          options,
+        );
+        span.setAttribute(ATTR_SUGGESTION_COUNT, result.tiers.length);
+        return result;
+      },
     );
   }
 

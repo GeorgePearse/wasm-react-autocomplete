@@ -12,25 +12,29 @@
         <p class="eyebrow">Rust/WASM autocomplete</p>
         <h1>Client-side ranked suggestions with keyboard acceptance</h1>
         <p class="lede">
-          Type into the composer. Suggestions come from the local WASM predictor and can be
-          accepted with <kbd>Tab</kbd> or <kbd>Enter</kbd>.
+          Type into the composer. The local WASM predictor chains two words ahead as ghost
+          text — the nearer word in darker grey. <kbd>Tab</kbd> accepts the next word;
+          <kbd>Shift</kbd>+<kbd>Tab</kbd> accepts the whole chain.
         </p>
 
         <label class="field" for="composer">
           <span>Composer</span>
-          <textarea
-            id="composer"
-            data-testid="composer"
-            rows="7"
-            spellcheck="false"
-            disabled
-            placeholder="Initializing the autocomplete engine..."
-          ></textarea>
+          <div class="composer-stack">
+            <textarea
+              id="composer"
+              data-testid="composer"
+              rows="7"
+              spellcheck="false"
+              disabled
+              placeholder="Initializing the autocomplete engine..."
+            ></textarea>
+            <div id="ghost" class="composer-ghost" data-testid="ghost" aria-hidden="true"></div>
+          </div>
         </label>
 
         <div class="chips">
-          <span class="chip">Arrow keys navigate</span>
-          <span class="chip">Tab accepts the top suggestion</span>
+          <span class="chip">Tab accepts the next grey word</span>
+          <span class="chip">Shift+Tab accepts the whole chain</span>
           <span class="chip">All prediction stays local</span>
         </div>
       </section>
