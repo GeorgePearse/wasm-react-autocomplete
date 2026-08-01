@@ -141,7 +141,9 @@ The endpoint receives `{ "value": "...", "caret": 3 }` and returns `{ "insertTex
 
 ## Demo Video
 
-A Playwright-recorded demo of the core Rust/WASM autocomplete flow lives at [`docs/media/autocomplete-demo.webm`](docs/media/autocomplete-demo.webm).
+![Autocomplete demo: typing in the composer surfaces ranked WASM suggestions that are accepted with Tab and Enter](docs/media/autocomplete-demo.gif)
+
+A Playwright-recorded demo of the core Rust/WASM autocomplete flow. The GIF above is generated from [`docs/media/autocomplete-demo.webm`](docs/media/autocomplete-demo.webm), which has the full-resolution recording.
 
 The recording uses the local suggestion path only, so it stays fast and deterministic. The optional Qwen3/WebLLM flow is not part of the video because it depends on WebGPU and a model download.
 
@@ -152,6 +154,14 @@ npm install
 npx playwright install chromium
 npm run build:wasm
 npm run record:demo
+```
+
+To refresh the README GIF from the recording (requires `ffmpeg`):
+
+```bash
+ffmpeg -y -i docs/media/autocomplete-demo.webm \
+  -vf "fps=12,scale=960:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=128[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4" \
+  docs/media/autocomplete-demo.gif
 ```
 
 ## Optional Qwen3 Tab Completion
