@@ -12,6 +12,18 @@ import type {
   TabCompletionProvider,
 } from "./index.js";
 import { applyInsertion, AutocompleteEngine } from "./index.js";
+import type { AcceptanceTrigger } from "./telemetry.js";
+import {
+  ATTR_CARET,
+  ATTR_INSERT_LENGTH,
+  ATTR_MODEL_ID,
+  ATTR_OUTCOME,
+  ATTR_TRIGGER,
+  ATTR_VALUE_LENGTH,
+  recordAcceptance,
+  recordSpanError,
+  withSpan,
+} from "./telemetry.js";
 
 export interface UseAutocompleteOptions {
   engine: AutocompleteEngine | null;
@@ -137,8 +149,9 @@ export function useAutocomplete({
     setIsOpen(false);
   }
 
-  function acceptSuggestion(
+  function acceptSuggestionWithTrigger(
     suggestionOrIndex: AutocompleteSuggestion | string | number,
+    trigger: AcceptanceTrigger,
   ): void {
     if (!engine) {
       return;
@@ -160,15 +173,26 @@ export function useAutocomplete({
     setCaret(completion.caret);
     setPendingCaret(completion.caret);
     setIsOpen(false);
+    recordAcceptance({
+      trigger,
+      source: "source" in resolvedSuggestion ? resolvedSuggestion.source : undefined,
+      insertLength: resolvedSuggestion.value.length,
+    });
 
     if (learnOnAccept) {
       engine.train(completion.value);
     }
   }
 
+  function acceptSuggestion(
+    suggestionOrIndex: AutocompleteSuggestion | string | number,
+  ): void {
+    acceptSuggestionWithTrigger(suggestionOrIndex, "api");
+  }
+
   async function requestTabCompletion(): Promise<boolean> {
     if (suggestions.length > 0 && engine) {
-      acceptSuggestion(activeIndex);
+      acceptSuggestionWithTrigger(activeIndex, "tab");
       return true;
     }
 
@@ -183,45 +207,70 @@ export function useAutocomplete({
     setIsTabCompleting(true);
     setTabCompletionError(null);
 
-    try {
-      const result = await tabCompletion.complete({
-        value,
-        caret,
-      });
+    return withSpan(
+      "autocomplete.tab_completion.request",
+      {
+        attributes: {
+          [ATTR_TRIGGER]: "tab",
+          [ATTR_VALUE_LENGTH]: value.length,
+          [ATTR_CARET]: caret,
+        },
+      },
+      async (span) => {
+        try {
+          const result = await tabCompletion.complete({
+            value,
+            caret,
+          });
 
-      if (
-        !result?.insertText ||
-        requestVersion !== inputVersionRef.current ||
-        requestValue !== latestValueRef.current ||
-        !isMountedRef.current
-      ) {
-        return false;
-      }
+          if (
+            !result?.insertText ||
+            requestVersion !== inputVersionRef.current ||
+            requestValue !== latestValueRef.current ||
+            !isMountedRef.current
+          ) {
+            span.setAttribute(ATTR_OUTCOME, result?.insertText ? "cancelled" : "empty");
+            return false;
+          }
 
-      const completion = applyInsertion(value, result.insertText, caret);
-      onValueChange(completion.value);
-      setCaret(completion.caret);
-      setPendingCaret(completion.caret);
-      inputVersionRef.current += 1;
+          const completion = applyInsertion(value, result.insertText, caret);
+          onValueChange(completion.value);
+          setCaret(completion.caret);
+          setPendingCaret(completion.caret);
+          inputVersionRef.current += 1;
+          span.setAttribute(ATTR_OUTCOME, "completed");
+          span.setAttribute(ATTR_INSERT_LENGTH, result.insertText.length);
+          if (result.modelId !== undefined) {
+            span.setAttribute(ATTR_MODEL_ID, result.modelId);
+          }
+          recordAcceptance({
+            trigger: "tab",
+            source: result.modelId,
+            insertLength: result.insertText.length,
+          });
 
-      if (learnOnAccept && engine) {
-        engine.train(completion.value);
-      }
+          if (learnOnAccept && engine) {
+            engine.train(completion.value);
+          }
 
-      return true;
-    } catch (error) {
-      if (requestVersion === inputVersionRef.current && isMountedRef.current) {
-        setTabCompletionError(
-          error instanceof Error ? error : new Error("Tab completion request failed."),
-        );
-      }
-      return false;
-    } finally {
-      isTabCompletingRef.current = false;
-      if (isMountedRef.current) {
-        setIsTabCompleting(false);
-      }
-    }
+          return true;
+        } catch (error) {
+          span.setAttribute(ATTR_OUTCOME, "error");
+          recordSpanError(span, error);
+          if (requestVersion === inputVersionRef.current && isMountedRef.current) {
+            setTabCompletionError(
+              error instanceof Error ? error : new Error("Tab completion request failed."),
+            );
+          }
+          return false;
+        } finally {
+          isTabCompletingRef.current = false;
+          if (isMountedRef.current) {
+            setIsTabCompleting(false);
+          }
+        }
+      },
+    );
   }
 
   function onChange(event: ChangeEvent<AutocompleteInputElement>): void {
@@ -274,7 +323,7 @@ export function useAutocomplete({
 
     if (event.key === "Enter" && suggestions.length > 0) {
       event.preventDefault();
-      acceptSuggestion(activeIndex);
+      acceptSuggestionWithTrigger(activeIndex, "enter");
       return;
     }
 

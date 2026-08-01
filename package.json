@@ -25,6 +25,10 @@
     "./http": {
       "types": "./dist/http.d.ts",
       "import": "./dist/http.js"
+    },
+    "./telemetry": {
+      "types": "./dist/telemetry.d.ts",
+      "import": "./dist/telemetry.js"
     }
   },
   "files": [
@@ -83,6 +87,9 @@
   },
   "devDependencies": {
     "@mlc-ai/web-llm": "^0.2.82",
+    "@opentelemetry/core": "^2.10.0",
+    "@opentelemetry/sdk-metrics": "^2.10.0",
+    "@opentelemetry/sdk-trace-base": "^2.10.0",
     "@types/react": "^19.1.2",
     "esbuild": "^0.28.1",
     "onnxruntime-web": "^1.27.0",
@@ -90,5 +97,8 @@
     "tsx": "^4.23.1",
     "typescript": "^5.8.2",
     "vite": "^8.0.0"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "^1.9.1"
   }
 }

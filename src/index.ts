@@ -1,4 +1,19 @@
 import { Predictor } from "../pkg/wasm_react_autocomplete.js";
+import {
+  ATTR_CARET,
+  ATTR_CONTEXT_LENGTH,
+  ATTR_PREFIX_LENGTH,
+  ATTR_SUGGESTION_COUNT,
+  ATTR_SUGGESTION_LIMIT,
+  ATTR_TRAIN_CHARACTERS,
+  ATTR_VALUE_LENGTH,
+  recordSuggestLookup,
+  recordTraining,
+  startTimer,
+  textAttributes,
+  withSpan,
+  withSpanSync,
+} from "./telemetry.js";
 import { applyCompletion, applyInsertion, extractActiveToken } from "./tokenizer.js";
 
 export type { ActiveToken, AppliedCompletion, AppliedInsertion } from "./tokenizer.js";
@@ -74,15 +89,17 @@ export class AutocompleteEngine {
   }
 
   static async create(options: AutocompleteEngineOptions = {}): Promise<AutocompleteEngine> {
-    await ensureWasm();
-    const engine = new AutocompleteEngine(new Predictor());
-    engine.train(DEFAULT_CORPUS);
+    return withSpan("autocomplete.engine.create", {}, async () => {
+      await ensureWasm();
+      const engine = new AutocompleteEngine(new Predictor());
+      engine.train(DEFAULT_CORPUS);
 
-    if (options.seedText) {
-      engine.train(options.seedText);
-    }
+      if (options.seedText) {
+        engine.train(options.seedText);
+      }
 
-    return engine;
+      return engine;
+    });
   }
 
   train(text: string | string[]): void {
@@ -92,7 +109,14 @@ export class AutocompleteEngine {
       return;
     }
 
-    this.#predictor.train(corpus);
+    withSpanSync(
+      "autocomplete.engine.train",
+      { attributes: { [ATTR_TRAIN_CHARACTERS]: corpus.length } },
+      () => {
+        this.#predictor.train(corpus);
+        recordTraining(corpus.length);
+      },
+    );
   }
 
   clear(): void {
@@ -101,11 +125,34 @@ export class AutocompleteEngine {
   }
 
   suggest(prefix: string, context = "", limit = 5): AutocompleteSuggestion[] {
-    return this.#predictor.suggest(
-      prefix.trim().toLowerCase(),
-      context.trim().toLowerCase(),
-      Math.max(limit, 1),
-    ) as AutocompleteSuggestion[];
+    return withSpanSync(
+      "autocomplete.engine.suggest",
+      {
+        attributes: {
+          [ATTR_PREFIX_LENGTH]: prefix.length,
+          [ATTR_CONTEXT_LENGTH]: context.length,
+          [ATTR_SUGGESTION_LIMIT]: limit,
+          ...textAttributes({ prefix }),
+        },
+      },
+      (span) => {
+        const elapsed = startTimer();
+        const suggestions = this.#predictor.suggest(
+          prefix.trim().toLowerCase(),
+          context.trim().toLowerCase(),
+          Math.max(limit, 1),
+        ) as AutocompleteSuggestion[];
+        span.setAttribute(ATTR_SUGGESTION_COUNT, suggestions.length);
+        recordSuggestLookup({
+          durationMs: elapsed(),
+          suggestionCount: suggestions.length,
+          prefixLength: prefix.length,
+          contextLength: context.length,
+          limit,
+        });
+        return suggestions;
+      },
+    );
   }
 
   suggestFromText(value: string, options: SuggestionRequest = {}): SuggestionResult {
@@ -125,15 +172,25 @@ export class AutocompleteEngine {
       };
     }
 
-    return {
-      prefix: token.prefix,
-      context: token.context,
-      range: {
-        start: token.start,
-        end: token.end,
+    return withSpanSync(
+      "autocomplete.engine.suggest_from_text",
+      {
+        attributes: {
+          [ATTR_VALUE_LENGTH]: value.length,
+          [ATTR_CARET]: caret,
+          [ATTR_PREFIX_LENGTH]: token.prefix.length,
+        },
       },
-      suggestions: this.suggest(token.prefix, token.context, options.limit ?? 5),
-    };
+      () => ({
+        prefix: token.prefix,
+        context: token.context,
+        range: {
+          start: token.start,
+          end: token.end,
+        },
+        suggestions: this.suggest(token.prefix, token.context, options.limit ?? 5),
+      }),
+    );
   }
 
   acceptSuggestion(value: string, suggestion: string, caret = value.length) {

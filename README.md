@@ -13,6 +13,7 @@ The default path stays lightweight and deterministic: Rust/WASM ranks local toke
 - Can run a small task-specific next-token ONNX model with WASM or WebGPU.
 - Can offload explicit `Tab` completions to `Qwen3-0.6B-q4f16_1-MLC` in a dedicated Web Worker.
 - Can use the same request/response contract with a backend model.
+- Emits OpenTelemetry traces and metrics for suggestions, acceptances, and completions when the host app registers an OTel SDK.
 
 ## Install
 
@@ -277,6 +278,83 @@ Available from `wasm-react-autocomplete/onnx`. Loads a word-level causal ONNX mo
 ### `createHttpTabCompletionProvider(options)`
 
 Available from `wasm-react-autocomplete/http`. Calls a backend using the same completion contract, with request cancellation and a configurable timeout.
+
+## Observability (OpenTelemetry)
+
+The package ships with built-in OpenTelemetry instrumentation for the engine, the React hook, and all three tab completion providers. It depends only on `@opentelemetry/api`, so everything is a zero-overhead no-op until the host application registers tracer and meter providers. No SDK, exporter, or collector is bundled.
+
+```ts
+import { WebTracerProvider, BatchSpanProcessor } from "@opentelemetry/sdk-trace-web";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
+import { OTLPMetricExporter } from "@opentelemetry/exporter-metrics-otlp-http";
+import { metrics, trace } from "@opentelemetry/api";
+
+const tracerProvider = new WebTracerProvider({
+  spanProcessors: [new BatchSpanProcessor(new OTLPTraceExporter({ url: "/v1/traces" }))],
+});
+trace.setGlobalTracerProvider(tracerProvider);
+
+const meterProvider = new MeterProvider({
+  readers: [
+    new PeriodicExportingMetricReader({
+      exporter: new OTLPMetricExporter({ url: "/v1/metrics" }),
+    }),
+  ],
+});
+metrics.setGlobalMeterProvider(meterProvider);
+```
+
+Once providers are registered, the library emits telemetry under the `wasm-react-autocomplete` instrumentation scope with no further wiring.
+
+### Spans
+
+| Span | Emitted by | Notes |
+| --- | --- | --- |
+| `autocomplete.engine.create` | `AutocompleteEngine.create` | Engine construction and initial training. |
+| `autocomplete.engine.train` | `train()` | Includes `autocomplete.train.characters`. |
+| `autocomplete.engine.suggest_from_text` | `suggestFromText()` | Parent of the `suggest` span; fires per keystroke. |
+| `autocomplete.engine.suggest` | `suggest()` | WASM ranking with prefix/context lengths and result count. |
+| `autocomplete.tab_completion.request` | `useAutocomplete` | Hook-level `Tab` flow with trigger and outcome. |
+| `autocomplete.tab_completion.http` | HTTP provider | `CLIENT` span with `url.full` and `http.response.status_code`. |
+| `autocomplete.tab_completion.webllm` | WebLLM provider | `CLIENT` span with `gen_ai.*` request and token-usage attributes. |
+| `autocomplete.tab_completion.onnx` | ONNX provider | Includes `gen_ai.usage.output_tokens` for generated words. |
+| `autocomplete.model.load` | WebLLM and ONNX providers | Model/session initialization, including failures. |
+
+Provider spans carry `autocomplete.provider` (`wasm`, `http`, `webllm`, or `onnx`), `autocomplete.outcome` (`completed`, `empty`, `cancelled`, or `error`), and `autocomplete.model_id` where a model is involved. Errors are recorded as span exceptions with `ERROR` status.
+
+### Metrics
+
+| Instrument | Type | Unit | Description |
+| --- | --- | --- | --- |
+| `autocomplete.suggest.requests` | counter | `{request}` | Local WASM suggestion lookups. |
+| `autocomplete.suggest.duration` | histogram | `ms` | Latency of local lookups. |
+| `autocomplete.suggest.results` | histogram | `{suggestion}` | Suggestions returned per lookup. |
+| `autocomplete.acceptances` | counter | `{acceptance}` | Accepted suggestions, tagged with `autocomplete.trigger` (`tab`, `enter`, `pointer`, `api`). |
+| `autocomplete.train.characters` | counter | `{character}` | Characters fed into the predictor. |
+| `autocomplete.tab_completion.requests` | counter | `{request}` | Tab completions by provider and outcome. |
+| `autocomplete.tab_completion.duration` | histogram | `ms` | Tab completion latency by provider and outcome. |
+| `autocomplete.model.load.duration` | histogram | `ms` | Model load time by provider. |
+| `autocomplete.errors` | counter | `{error}` | Errors raised by the engine or providers. |
+
+### Trace propagation to completion backends
+
+The HTTP provider injects `traceparent`/`tracestate` headers into every backend request, so a server instrumented with OpenTelemetry joins the same trace as the browser interaction. Register a propagator (for example `W3CTraceContextPropagator`) alongside the tracer provider to enable this.
+
+### Configuration and privacy
+
+```ts
+import { configureAutocompleteTelemetry } from "wasm-react-autocomplete/telemetry";
+
+// Turn all instrumentation in this package off (default: on, but no-op without an SDK).
+configureAutocompleteTelemetry({ enabled: false });
+
+// Opt in to recording typed text on spans. Off by default: only lengths and
+// counts are recorded, never the text itself.
+configureAutocompleteTelemetry({ captureInputText: true });
+```
+
+The suggest-path spans fire on every keystroke. If that is too chatty for production, keep them cheap with a sampler (for example `TraceIdRatioBasedSampler`) on your tracer provider — the metrics remain complete regardless of trace sampling.
 
 ## Development
 

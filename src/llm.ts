@@ -4,6 +4,21 @@ import type {
 } from "@mlc-ai/web-llm";
 
 import type { TabCompletionProvider, TabCompletionRequest, TabCompletionResult } from "./index.js";
+import type { TabCompletionOutcome } from "./telemetry.js";
+import {
+  ATTR_CARET,
+  ATTR_INSERT_LENGTH,
+  ATTR_MODEL_ID,
+  ATTR_OUTCOME,
+  ATTR_PROVIDER,
+  ATTR_VALUE_LENGTH,
+  recordModelLoad,
+  recordTabCompletion,
+  SpanKind,
+  startTimer,
+  textAttributes,
+  withSpan,
+} from "./telemetry.js";
 import { extractActiveToken } from "./tokenizer.js";
 
 export const QWEN3_TAB_COMPLETION_MODEL_ID = "Qwen3-0.6B-q4f16_1-MLC";
@@ -186,57 +201,103 @@ class WebLLMTabCompletionProviderImpl implements WebLLMTabCompletionProvider {
       return null;
     }
 
-    const engine = await this.#getEngine();
-    this.#isGenerating = true;
-    let response;
+    const elapsed = startTimer();
+    let outcome: TabCompletionOutcome = "error";
 
     try {
-      response = await engine.chat.completions.create({
-        messages: [
-          {
-            role: "system",
-            content: this.#options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
+      return await withSpan(
+        "autocomplete.tab_completion.webllm",
+        {
+          kind: SpanKind.CLIENT,
+          attributes: {
+            [ATTR_PROVIDER]: "webllm",
+            [ATTR_MODEL_ID]: this.modelId,
+            [ATTR_VALUE_LENGTH]: request.value.length,
+            [ATTR_CARET]: request.caret ?? request.value.length,
+            "gen_ai.operation.name": "chat",
+            "gen_ai.system": "webllm",
+            "gen_ai.request.model": this.modelId,
+            "gen_ai.request.max_tokens": this.#options.maxTokens,
+            "gen_ai.request.temperature": this.#options.temperature,
+            "gen_ai.request.top_p": this.#options.topP,
+            ...textAttributes({ value: request.value }),
           },
-          {
-            role: "user",
-            content: buildPromptInput(request, this.#options.maxContextChars),
-          },
-        ],
-        max_tokens: this.#options.maxTokens,
-        temperature: this.#options.temperature,
-        top_p: this.#options.topP,
-        seed: this.#options.seed,
-        response_format: {
-          type: "json_object",
-          schema: TAB_COMPLETION_SCHEMA,
         },
-        extra_body: {
-          enable_thinking: false,
+        async (span) => {
+          const engine = await this.#getEngine();
+          this.#isGenerating = true;
+          let response;
+
+          try {
+            response = await engine.chat.completions.create({
+              messages: [
+                {
+                  role: "system",
+                  content: this.#options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
+                },
+                {
+                  role: "user",
+                  content: buildPromptInput(request, this.#options.maxContextChars),
+                },
+              ],
+              max_tokens: this.#options.maxTokens,
+              temperature: this.#options.temperature,
+              top_p: this.#options.topP,
+              seed: this.#options.seed,
+              response_format: {
+                type: "json_object",
+                schema: TAB_COMPLETION_SCHEMA,
+              },
+              extra_body: {
+                enable_thinking: false,
+              },
+            });
+          } finally {
+            this.#isGenerating = false;
+          }
+
+          if (response.usage) {
+            span.setAttribute("gen_ai.usage.input_tokens", response.usage.prompt_tokens);
+            span.setAttribute("gen_ai.usage.output_tokens", response.usage.completion_tokens);
+          }
+
+          const rawInsertText = parseInsertText(response);
+          if (!rawInsertText) {
+            outcome = "empty";
+            span.setAttribute(ATTR_OUTCOME, outcome);
+            return null;
+          }
+
+          const normalizedInsertText = normalizeGeneratedInsertText(
+            request.value,
+            rawInsertText,
+            request.caret,
+          );
+
+          if (normalizedInsertText.length === 0) {
+            outcome = "empty";
+            span.setAttribute(ATTR_OUTCOME, outcome);
+            return null;
+          }
+
+          outcome = "completed";
+          span.setAttribute(ATTR_OUTCOME, outcome);
+          span.setAttribute(ATTR_INSERT_LENGTH, normalizedInsertText.length);
+
+          return {
+            insertText: normalizedInsertText,
+            modelId: this.modelId,
+          };
         },
-      });
+      );
     } finally {
-      this.#isGenerating = false;
+      recordTabCompletion({
+        provider: "webllm",
+        outcome,
+        durationMs: elapsed(),
+        modelId: this.modelId,
+      });
     }
-
-    const rawInsertText = parseInsertText(response);
-    if (!rawInsertText) {
-      return null;
-    }
-
-    const normalizedInsertText = normalizeGeneratedInsertText(
-      request.value,
-      rawInsertText,
-      request.caret,
-    );
-
-    if (normalizedInsertText.length === 0) {
-      return null;
-    }
-
-    return {
-      insertText: normalizedInsertText,
-      modelId: this.modelId,
-    };
   }
 
   async cancel(): Promise<void> {
@@ -266,37 +327,60 @@ class WebLLMTabCompletionProviderImpl implements WebLLMTabCompletionProvider {
 
   async #getEngine(): Promise<WebWorkerMLCEngine> {
     if (!this.#enginePromise) {
-      this.#enginePromise = (async () => {
-        if (typeof Worker === "undefined") {
-          throw new Error("Web Workers are unavailable in this environment.");
-        }
+      const elapsed = startTimer();
+      this.#enginePromise = withSpan(
+        "autocomplete.model.load",
+        {
+          attributes: {
+            [ATTR_PROVIDER]: "webllm",
+            [ATTR_MODEL_ID]: this.modelId,
+          },
+        },
+        async () => {
+          if (typeof Worker === "undefined") {
+            throw new Error("Web Workers are unavailable in this environment.");
+          }
 
-        if (typeof navigator === "undefined" || !("gpu" in navigator)) {
-          throw new Error("WebGPU is required for WebLLM tab completion.");
-        }
+          if (typeof navigator === "undefined" || !("gpu" in navigator)) {
+            throw new Error("WebGPU is required for WebLLM tab completion.");
+          }
 
-        const webllm = await import("@mlc-ai/web-llm");
-        if (
-          !webllm.prebuiltAppConfig.model_list.some(
-            (model: { model_id: string }) => model.model_id === this.modelId,
-          )
-        ) {
-          throw new Error(
-            `Model "${this.modelId}" is not available in the current @mlc-ai/web-llm prebuilt model list.`,
-          );
-        }
+          const webllm = await import("@mlc-ai/web-llm");
+          if (
+            !webllm.prebuiltAppConfig.model_list.some(
+              (model: { model_id: string }) => model.model_id === this.modelId,
+            )
+          ) {
+            throw new Error(
+              `Model "${this.modelId}" is not available in the current @mlc-ai/web-llm prebuilt model list.`,
+            );
+          }
 
-        this.#worker = this.#options.createWorker?.() ?? createDefaultWorker();
-        return webllm.CreateWebWorkerMLCEngine(this.#worker, this.modelId, {
-          initProgressCallback: this.#options.initProgressCallback,
-        });
-      })().catch((error) => {
+          this.#worker = this.#options.createWorker?.() ?? createDefaultWorker();
+          const engine = await webllm.CreateWebWorkerMLCEngine(this.#worker, this.modelId, {
+            initProgressCallback: this.#options.initProgressCallback,
+          });
+          recordModelLoad({
+            provider: "webllm",
+            modelId: this.modelId,
+            durationMs: elapsed(),
+            success: true,
+          });
+          return engine;
+        },
+      ).catch((error) => {
         if (this.#worker) {
           this.#worker.terminate();
           this.#worker = null;
         }
 
         this.#enginePromise = null;
+        recordModelLoad({
+          provider: "webllm",
+          modelId: this.modelId,
+          durationMs: elapsed(),
+          success: false,
+        });
         throw error;
       });
     }

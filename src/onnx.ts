@@ -5,6 +5,20 @@ import type {
   TabCompletionRequest,
   TabCompletionResult,
 } from "./index.js";
+import type { TabCompletionOutcome } from "./telemetry.js";
+import {
+  ATTR_CARET,
+  ATTR_INSERT_LENGTH,
+  ATTR_MODEL_ID,
+  ATTR_OUTCOME,
+  ATTR_PROVIDER,
+  ATTR_VALUE_LENGTH,
+  recordModelLoad,
+  recordTabCompletion,
+  startTimer,
+  textAttributes,
+  withSpan,
+} from "./telemetry.js";
 
 export interface OnnxVocabulary {
   tokens: readonly string[];
@@ -199,21 +213,59 @@ class OnnxTabCompletionProviderImpl implements OnnxTabCompletionProvider {
       return null;
     }
 
-    const requestVersion = ++this.#requestVersion;
-    const model = await this.#load();
-    if (requestVersion !== this.#requestVersion) {
-      return null;
-    }
+    const elapsed = startTimer();
+    let outcome: TabCompletionOutcome = "error";
 
-    const generatedTokens = await this.#generate(model, valueBeforeCaret, requestVersion);
-    if (generatedTokens.length === 0) {
-      return null;
-    }
+    try {
+      return await withSpan(
+        "autocomplete.tab_completion.onnx",
+        {
+          attributes: {
+            [ATTR_PROVIDER]: "onnx",
+            [ATTR_MODEL_ID]: this.modelId,
+            [ATTR_VALUE_LENGTH]: request.value.length,
+            [ATTR_CARET]: caret,
+            "gen_ai.request.model": this.modelId,
+            "gen_ai.request.max_tokens": this.#options.maxTokens,
+            ...textAttributes({ value: request.value }),
+          },
+        },
+        async (span) => {
+          const requestVersion = ++this.#requestVersion;
+          const model = await this.#load();
+          if (requestVersion !== this.#requestVersion) {
+            outcome = "cancelled";
+            span.setAttribute(ATTR_OUTCOME, outcome);
+            return null;
+          }
 
-    return {
-      insertText: formatOnnxTokensAsInsertion(valueBeforeCaret, generatedTokens),
-      modelId: this.modelId,
-    };
+          const generatedTokens = await this.#generate(model, valueBeforeCaret, requestVersion);
+          span.setAttribute("gen_ai.usage.output_tokens", generatedTokens.length);
+          if (generatedTokens.length === 0) {
+            outcome = requestVersion === this.#requestVersion ? "empty" : "cancelled";
+            span.setAttribute(ATTR_OUTCOME, outcome);
+            return null;
+          }
+
+          const insertText = formatOnnxTokensAsInsertion(valueBeforeCaret, generatedTokens);
+          outcome = "completed";
+          span.setAttribute(ATTR_OUTCOME, outcome);
+          span.setAttribute(ATTR_INSERT_LENGTH, insertText.length);
+
+          return {
+            insertText,
+            modelId: this.modelId,
+          };
+        },
+      );
+    } finally {
+      recordTabCompletion({
+        provider: "onnx",
+        outcome,
+        durationMs: elapsed(),
+        modelId: this.modelId,
+      });
+    }
   }
 
   cancel(): void {
@@ -325,44 +377,67 @@ class OnnxTabCompletionProviderImpl implements OnnxTabCompletionProvider {
 
   async #load(): Promise<LoadedOnnxModel> {
     if (!this.#loadPromise) {
-      this.#loadPromise = (async () => {
-        const fetchImplementation = this.#options.fetch ?? globalThis.fetch;
-        if (!fetchImplementation) {
-          throw new Error("A fetch implementation is required to load the ONNX vocabulary.");
-        }
+      const elapsed = startTimer();
+      this.#loadPromise = withSpan(
+        "autocomplete.model.load",
+        {
+          attributes: {
+            [ATTR_PROVIDER]: "onnx",
+            [ATTR_MODEL_ID]: this.modelId,
+          },
+        },
+        async () => {
+          const fetchImplementation = this.#options.fetch ?? globalThis.fetch;
+          if (!fetchImplementation) {
+            throw new Error("A fetch implementation is required to load the ONNX vocabulary.");
+          }
 
-        const [ort, vocabulary] = await Promise.all([
-          this.#importRuntime(),
-          loadVocabulary(this.#options.vocabulary, fetchImplementation),
-        ]);
-        if (vocabulary.tokens.length === 0) {
-          throw new Error("The ONNX vocabulary must contain at least one token.");
-        }
+          const [ort, vocabulary] = await Promise.all([
+            this.#importRuntime(),
+            loadVocabulary(this.#options.vocabulary, fetchImplementation),
+          ]);
+          if (vocabulary.tokens.length === 0) {
+            throw new Error("The ONNX vocabulary must contain at least one token.");
+          }
 
-        const sessionOptions: InferenceSession.SessionOptions = {
-          executionProviders: [this.#options.executionProvider],
-          graphOptimizationLevel: "all",
-        };
-        const session =
-          typeof this.#options.modelUrl === "string"
-            ? await ort.InferenceSession.create(this.#options.modelUrl, sessionOptions)
-            : await ort.InferenceSession.create(this.#options.modelUrl, sessionOptions);
-        if (!session.inputNames.includes(this.#options.inputIdsName)) {
-          await session.release();
-          throw new Error(
-            `ONNX model is missing input "${this.#options.inputIdsName}" (found: ${session.inputNames.join(
-              ", ",
-            )}).`,
-          );
-        }
+          const sessionOptions: InferenceSession.SessionOptions = {
+            executionProviders: [this.#options.executionProvider],
+            graphOptimizationLevel: "all",
+          };
+          const session =
+            typeof this.#options.modelUrl === "string"
+              ? await ort.InferenceSession.create(this.#options.modelUrl, sessionOptions)
+              : await ort.InferenceSession.create(this.#options.modelUrl, sessionOptions);
+          if (!session.inputNames.includes(this.#options.inputIdsName)) {
+            await session.release();
+            throw new Error(
+              `ONNX model is missing input "${this.#options.inputIdsName}" (found: ${session.inputNames.join(
+                ", ",
+              )}).`,
+            );
+          }
 
-        return {
-          session,
-          vocabulary,
-          tokenIds: new Map(vocabulary.tokens.map((token, id) => [token, id])),
-        };
-      })().catch((error) => {
+          recordModelLoad({
+            provider: "onnx",
+            modelId: this.modelId,
+            durationMs: elapsed(),
+            success: true,
+          });
+
+          return {
+            session,
+            vocabulary,
+            tokenIds: new Map(vocabulary.tokens.map((token, id) => [token, id])),
+          };
+        },
+      ).catch((error) => {
         this.#loadPromise = null;
+        recordModelLoad({
+          provider: "onnx",
+          modelId: this.modelId,
+          durationMs: elapsed(),
+          success: false,
+        });
         throw error;
       });
     }
